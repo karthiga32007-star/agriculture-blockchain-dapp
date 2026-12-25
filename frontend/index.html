@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agriculture DApp</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.7.0/ethers.umd.min.js"></script>
+  <script src="config.js"></script>
+  <style>
+    body { background: #ffffff; color: #111; font-family: Arial, sans-serif; max-width: 960px; margin: 0 auto; padding: 24px; }
+    h1 { margin-bottom: 4px; }
+    h2 { margin-top: 32px; border-bottom: 1px solid #ddd; padding-bottom: 6px; }
+    .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    button { background: #fff; border: 1px solid #333; padding: 8px 14px; cursor: pointer; border-radius: 4px; }
+    button:hover { background: #f0f0f0; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    input { padding: 8px; border: 1px solid #aaa; border-radius: 4px; width: 200px; }
+    form { display: flex; gap: 10px; flex-wrap: wrap; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+    th { background: #f7f7f7; }
+    #status { margin-top: 12px; padding: 8px; border: 1px solid #ddd; min-height: 20px; font-size: 14px; }
+    .muted { color: #666; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>Agriculture System</h1>
+  <p class="muted">Farm produce marketplace with escrow on Sepolia testnet.</p>
+
+  <div class="row">
+    <button id="connectBtn">Connect MetaMask</button>
+    <span id="account" class="muted">Not connected</span>
+    <span id="network" class="muted"></span>
+  </div>
+
+  <div id="status"></div>
+
+  <h2>List Produce (Farmer)</h2>
+  <form id="listForm">
+    <input id="name" placeholder="Produce name (e.g. Rice)" required />
+    <input id="location" placeholder="Farm location" required />
+    <input id="quantity" type="number" min="1" placeholder="Quantity (kg)" required />
+    <input id="price" type="number" min="0" step="any" placeholder="Total price (ETH)" required />
+    <button type="submit">List Produce</button>
+  </form>
+
+  <h2>Marketplace</h2>
+  <button id="refreshBtn">Refresh</button>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th><th>Produce</th><th>Location</th><th>Qty (kg)</th>
+        <th>Price (ETH)</th><th>Farmer</th><th>Buyer</th><th>Status</th><th>Action</th>
+      </tr>
+    </thead>
+    <tbody id="list"></tbody>
+  </table>
+
+<script>
+  const SEPOLIA_CHAIN_ID = "0xaa36a7"; // 11155111
+  const STATUS = ["Listed", "Purchased", "Shipped", "Delivered", "Cancelled"];
+  const ABI = [
+    "function listProduce(string name, string location, uint256 quantity, uint256 price) returns (uint256)",
+    "function buyProduce(uint256 id) payable",
+    "function markShipped(uint256 id)",
+    "function confirmDelivery(uint256 id)",
+    "function cancelListing(uint256 id)",
+    "function getAllProduce() view returns ((uint256 id, address farmer, string name, string location, uint256 quantity, uint256 price, address buyer, uint256 listedAt, uint8 status)[])"
+  ];
+
+  let provider, signer, contract, account;
+
+  const $ = (id) => document.getElementById(id);
+  const setStatus = (msg) => { $("status").textContent = msg; };
+  const short = (a) => a === ethers.ZeroAddress ? "-" : a.slice(0, 6) + "..." + a.slice(-4);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  async function ensureSepolia() {
+    const chainId = await window.ethereum.request({ method: "eth_chainId" });
+    if (chainId === SEPOLIA_CHAIN_ID) return;
+    try {
+      await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA_CHAIN_ID }] });
+    } catch (err) {
+      if (err.code === 4902) {
+        await window.ethereum.request({
+          method: "wallet_addEthereumChain",
+          params: [{
+            chainId: SEPOLIA_CHAIN_ID,
+            chainName: "Sepolia",
+            nativeCurrency: { name: "Sepolia ETH", symbol: "ETH", decimals: 18 },
+            rpcUrls: ["https://rpc.sepolia.org"],
+            blockExplorerUrls: ["https://sepolia.etherscan.io"]
+          }]
+        });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  async function connect() {
+    try {
+      if (!window.ethereum) return setStatus("MetaMask not found. Please install it.");
+      if (!CONTRACT_ADDRESS) return setStatus("Contract not deployed yet. Run the deploy script first.");
+
+      await window.ethereum.request({ method: "eth_requestAccounts" });
+      await ensureSepolia();
+
+      provider = new ethers.BrowserProvider(window.ethereum);
+      signer = await provider.getSigner();
+      account = await signer.getAddress();
+      contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+
+      $("account").textContent = account;
+      $("network").textContent = "(Sepolia)";
+      $("connectBtn").textContent = "Connected";
+      setStatus("Wallet connected.");
+      await loadProduce();
+    } catch (err) {
+      setStatus("Error: " + (err.shortMessage || err.message));
+    }
+  }
+
+  async function loadProduce() {
+    if (!contract) return setStatus("Connect your wallet first.");
+    try {
+      const items = await contract.getAllProduce();
+      const tbody = $("list");
+      tbody.innerHTML = "";
+      if (items.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" class="muted">No produce listed yet.</td></tr>';
+        return;
+      }
+      items.forEach((p) => {
+        const id = p.id.toString();
+        const status = Number(p.status);
+        const isFarmer = p.farmer.toLowerCase() === account.toLowerCase();
+        const isBuyer = p.buyer.toLowerCase() === account.toLowerCase();
+
+        let action = "";
+        if (status === 0 && !isFarmer) action = `<button data-act="buy" data-id="${id}" data-price="${p.price}">Buy</button>`;
+        if (status === 0 && isFarmer) action = `<button data-act="cancel" data-id="${id}">Cancel</button>`;
+        if (status === 1 && isFarmer) action = `<button data-act="ship" data-id="${id}">Mark Shipped</button>`;
+        if (status === 2 && isBuyer) action = `<button data-act="confirm" data-id="${id}">Confirm Delivery</button>`;
+
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${esc(id)}</td>
+          <td>${esc(p.name)}</td>
+          <td>${esc(p.location)}</td>
+          <td>${esc(p.quantity)}</td>
+          <td>${esc(ethers.formatEther(p.price))}</td>
+          <td>${esc(short(p.farmer))}${isFarmer ? " (you)" : ""}</td>
+          <td>${esc(short(p.buyer))}${isBuyer ? " (you)" : ""}</td>
+          <td>${STATUS[status]}</td>
+          <td>${action}</td>`;
+        tbody.appendChild(tr);
+      });
+    } catch (err) {
+      setStatus("Error loading produce: " + (err.shortMessage || err.message));
+    }
+  }
+
+  async function sendTx(label, fn) {
+    try {
+      setStatus(label + " - confirm in MetaMask...");
+      const tx = await fn();
+      setStatus(label + " - waiting for confirmation...");
+      await tx.wait();
+      setStatus(label + " - done.");
+      await loadProduce();
+    } catch (err) {
+      setStatus("Error: " + (err.shortMessage || err.message));
+    }
+  }
+
+  $("connectBtn").addEventListener("click", connect);
+  $("refreshBtn").addEventListener("click", loadProduce);
+
+  $("listForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!contract) return setStatus("Connect your wallet first.");
+    let price;
+    try { price = ethers.parseEther($("price").value); }
+    catch { return setStatus("Invalid price."); }
+    await sendTx("Listing produce", () =>
+      contract.listProduce($("name").value.trim(), $("location").value.trim(), BigInt($("quantity").value), price)
+    );
+    e.target.reset();
+  });
+
+  $("list").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    const id = BigInt(btn.dataset.id);
+    switch (btn.dataset.act) {
+      case "buy": return sendTx("Buying produce", () => contract.buyProduce(id, { value: BigInt(btn.dataset.price) }));
+      case "ship": return sendTx("Marking shipped", () => contract.markShipped(id));
+      case "confirm": return sendTx("Confirming delivery", () => contract.confirmDelivery(id));
+      case "cancel": return sendTx("Cancelling listing", () => contract.cancelListing(id));
+    }
+  });
+
+  if (window.ethereum) {
+    window.ethereum.on("accountsChanged", () => location.reload());
+    window.ethereum.on("chainChanged", () => location.reload());
+  }
+</script>
+</body>
+</html>

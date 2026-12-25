@@ -1,0 +1,18 @@
+{
+  "name": "agri-dapp",
+  "version": "1.0.0",
+  "description": "Agriculture supply dApp with escrow on Sepolia",
+  "scripts": {
+    "compile": "hardhat compile",
+    "deploy:sepolia": "hardhat run scripts/deploy.js --network sepolia",
+    "serve": "npx http-server frontend -p 3000"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@nomicfoundation/hardhat-ethers": "^3.1.4",
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "dotenv": "^16.6.1",
+    "ethers": "^6.18.0",
+    "hardhat": "^2.22.0"
+  }
+}
